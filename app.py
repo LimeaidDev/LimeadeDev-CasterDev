@@ -4,6 +4,7 @@ import sqlite3
 import threading
 from pathlib import Path
 import time
+from castersecrets import nr_user, nr_pass
 from flask import Flask, jsonify, render_template, redirect, request, url_for, make_response, session, send_file, send_from_directory
 from moviepy.video.io.VideoFileClip import VideoFileClip
 import asyncio
@@ -19,6 +20,7 @@ from bs4 import BeautifulSoup
 import datetime
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import html
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = nr_pass
@@ -54,24 +56,122 @@ def remove_html_tags(text):
     soup = BeautifulSoup(text, 'html.parser')
     return soup.get_text()
 
+SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.ethereal.email")
+SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
+SMTP_USER = os.environ.get("SMTP_USER", nr_user)
+SMTP_PASS = os.environ.get("SMTP_PASS", nr_pass)
+APP_BASE_URL = os.environ.get("APP_BASE_URL")  # e.g. https://yourdomain.com
 
-def email_alert(subject, body, to):
+
+def get_base_url():
+    if APP_BASE_URL:
+        return APP_BASE_URL.rstrip("/")
+    return request.url_root.rstrip("/")
+
+def email_alert(subject, body, to, text_body=None):
     try:
         msg = EmailMessage()
-        msg.set_content(body, subtype='html')
-        msg['subject'] = subject
-        msg['to'] = to
-        msg['from'] = nr_user
+        msg["Subject"] = subject
+        msg["To"] = to
+        msg["From"] = SMTP_USER
 
-        server = smtplib.SMTP("smtp.forwardemail.net", 587)
-        server.starttls()
-        server.login(nr_user, nr_pass)
-        server.send_message(msg)
+        # Plain-text fallback first (improves deliverability & spam scoring)
+        msg.set_content(text_body or "Please view this message in an HTML-capable email client.")
+        msg.add_alternative(body, subtype="html")
 
-        server.quit()
+        with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=10) as server:
+            server.starttls()
+            server.login(SMTP_USER, SMTP_PASS)
+            server.send_message(msg)
     except Exception as e:
-        print(e)
+        print(f"Email send failed: {e}")
 
+
+import html as html_lib
+
+
+def render_email_html(title, message, button_text=None, button_url=None, footer=None):
+    safe_title = html_lib.escape(title)
+    safe_message = html_lib.escape(message).replace("\n", "<br>")
+    safe_footer = html_lib.escape(
+        footer or "If you didn't request this email, you can safely ignore it."
+    )
+
+    button_html = ""
+    if button_text and button_url:
+        safe_url = html_lib.escape(button_url, quote=True)
+        safe_btn = html_lib.escape(button_text)
+        button_html = f"""
+        <p style="margin:26px 0 22px;">
+          <a href="{safe_url}"
+             style="display:inline-block;background-color:#90ee90;color:#000000;
+                    text-decoration:none;padding:12px 24px;border-radius:10px;
+                    font-family:'Sora',Arial,sans-serif;font-weight:700;font-size:16px;">
+            {safe_btn}
+          </a>
+        </p>
+        <p style="margin:0;color:#9ca3af;font-size:12px;line-height:1.5;word-break:break-all;
+                  font-family:'Roboto Mono',monospace;">
+          Or copy this link into your browser:<br>
+          <a href="{safe_url}" style="color:#90ee90;text-decoration:none;">{safe_url}</a>
+        </p>
+        """
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<body style="margin:0;padding:32px 16px;background-color:#000000;color:#ffffff;font-family:'Roboto Flex',Arial,sans-serif;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#000000;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0"
+               style="max-width:520px;background-color:#050805;border:1px solid #214d26;border-radius:10px;overflow:hidden;">
+          <tr>
+            <td style="padding:20px 28px;border-bottom:1px solid #214d26;background-color:#000000;">
+              <span style="font-family:'Sora',Arial,sans-serif;font-size:20px;font-weight:700;
+                           color:#ffffff;letter-spacing:0.02em;">
+                Caster
+              </span>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              <h1 style="margin:0 0 12px;font-family:'Sora',Arial,sans-serif;font-size:22px;color:#ffffff;">
+                {safe_title}
+              </h1>
+              <p style="margin:0;font-size:15px;line-height:1.6;color:#d1d5db;">
+                {safe_message}
+              </p>
+              {button_html}
+              <hr style="border:none;border-top:1px solid #214d26;margin:28px 0 16px;">
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#6b7280;">
+                {safe_footer}
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>"""
+
+
+def send_verification_email(to_email, email_token):
+    verify_url = f"{get_base_url()}/verifyemail?token={email_token}"
+    text = f"Welcome to Caster!\n\nVerify your email by opening this link:\n{verify_url}"
+    html_body = render_email_html(
+        title="Verify your email",
+        message="Welcome to Caster! Click the button below to confirm your email address and finish setting up your account.",
+        button_text="Verify Email",
+        button_url=verify_url,
+        footer="If you didn't create a Caster account, you can safely ignore this message.",
+    )
+    email_alert(
+        "Welcome to Caster — Verify your email",
+        html_body,
+        to_email,
+        text_body=text,
+    )
 
 def convert_mentions_to_links(text, postid, sender_username):
     conn = sqlite3.connect("data.db")
@@ -341,7 +441,7 @@ def post():
     userinfo = c.fetchone()
     print(userinfo)
     unixtime = round(float(fetchedPost[3]))
-    timestamp = datetime.datetime.utcfromtimestamp(unixtime).strftime('%Y-%m-%d %H:%M:?')
+    timestamp = datetime.datetime.fromtimestamp(unixtime).strftime('%m/%d/%y %I:%M%p')
 
     if userinfo is None:
         userinfo = ('static/img/userdefault.png', 'Deleted Account', None)
@@ -395,6 +495,39 @@ def logout():
     resp.set_cookie('token', '', expires=0)
     return resp
 
+@app.route("/api/deleteaccount")
+def delete_account():
+    token = request.cookies.get("token")
+    if not token:
+        return redirect(url_for("login"))
+
+    with sqlite3.connect(DB_PATH) as conn:
+        c = conn.cursor()
+        c.execute(
+            "SELECT username, email FROM usercred WHERE token = ?",
+            [token],
+        )
+        row = c.fetchone()
+        if row is None:
+            return redirect(url_for("login"))
+
+        username, email = row
+
+        # Anonymize the user's posts so reply threads stay intact
+        c.execute(
+            "UPDATE casterposts SET postcontent = ?, username = NULL, videoid = NULL WHERE username = ?",
+            ["[Deleted]", username],
+        )
+        # Remove notifications, pending email tokens, and account record
+        c.execute("DELETE FROM casternoti WHERE username = ?", [username])
+        c.execute("DELETE FROM emailtokens WHERE email = ?", [email])
+        c.execute("DELETE FROM usercred WHERE username = ?", [username])
+        conn.commit()
+
+    session.clear()
+    resp = make_response(redirect(url_for("login", message="Your account has been deleted.")))
+    resp.delete_cookie("token")
+    return resp
 
 @app.route('/api/posts')
 async def post_api():
@@ -434,7 +567,7 @@ async def post_api():
             post = tuple(post)
         print(userinfo)
         unixtime = round(float(post[3]))
-        timestamp = datetime.datetime.utcfromtimestamp(unixtime).strftime('%Y-%m-%d %H:%M:?')
+        timestamp = datetime.datetime.fromtimestamp(unixtime).strftime('%m/%d/%y %I:%M%p')
         if userinfo:
             if userinfo[2] == "YES":
                 isveri = True
@@ -505,7 +638,7 @@ async def post_search_api():
         userinfo = c.fetchone()
         print(userinfo)
         unixtime = round(float(post[3]))
-        timestamp = datetime.datetime.utcfromtimestamp(unixtime).strftime('%Y-%m-%d %H:%M:?')
+        timestamp = datetime.datetime.fromtimestamp(unixtime).strftime('%m/%d/%y %I:%M%p')
         if userinfo is None:
             userinfo = ('static/img/userdefault.png', 'Deleted Account', None)
             post = list(post)
@@ -560,7 +693,8 @@ async def reply_posts_api():
             p.postcontent,
             p.messageid,
             p.timestamp,
-            (SELECT COUNT(*) FROM casterposts WHERE refpostid = p.messageid) AS refpost_count
+            (SELECT COUNT(*) FROM casterposts WHERE refpostid = p.messageid) AS refpost_count,
+            p.videoid
         FROM
             casterposts p
         WHERE
@@ -582,7 +716,7 @@ async def reply_posts_api():
         userinfo = c.fetchone()
         print(userinfo)
         unixtime = round(float(post[3]))
-        timestamp = datetime.datetime.utcfromtimestamp(unixtime).strftime('%Y-%m-%d %H:%M:?')
+        timestamp = datetime.datetime.fromtimestamp(unixtime).strftime('%m/%d/%y %I:%M%p')
         if userinfo is None:
             userinfo = ('static/img/userdefault.png', 'Deleted Account', None)
             post = list(post)
@@ -649,7 +783,7 @@ def user_post_api():
             userinfo = c.fetchone()
             print(userinfo)
             unixtime = round(float(post[3]))
-            timestamp = datetime.datetime.utcfromtimestamp(unixtime).strftime('%Y-%m-%d %H:%M:?')
+            timestamp = datetime.datetime.fromtimestamp(unixtime).strftime('%m/%d/%y %I:%M%p')
             if userinfo:
                 if userinfo[2] == "YES":
                     isveri = True
@@ -693,7 +827,7 @@ def reply_chain_api():
         userinfo = c.fetchone()
         print(userinfo)
         unixtime = round(float(post[3]))
-        timestamp = datetime.datetime.utcfromtimestamp(unixtime).strftime('%Y-%m-%d %H:%M:?')
+        timestamp = datetime.datetime.fromtimestamp(unixtime).strftime('%m/%d/%y %I:%M%p')
         if userinfo is None:
             userinfo = ('static/img/userdefault.png', 'Deleted Account', None)
             post = list(post)
@@ -1062,9 +1196,7 @@ async def validatesignup():
                 conn.commit()
                 conn.close()
                 print(email)
-                email_alert("Welcome to Caster",
-                            f"To get started on Caster, click this link to verify your email: https://castersocial.com/verifyemail?token={email_token}",
-                            f"{email}")
+                send_verification_email(email, email_token)
                 # system_message(f"{username.lower()} signed up with a invalid email", "error")
                 return redirect(url_for('login', message="Check your email for a verification message"))
 
