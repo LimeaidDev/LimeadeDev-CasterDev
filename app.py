@@ -21,6 +21,7 @@ import datetime
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import html
+# --- Configuration & Database ---
 
 app = Flask(__name__)
 app.config['SECRET_KEY'] = nr_pass
@@ -33,12 +34,14 @@ BASE_DIR = Path(__file__).resolve().parent
 print(BASE_DIR)
 DB_PATH = BASE_DIR / "data.db"
 SCHEMA_PATH = BASE_DIR / "schema.sql"
+# Initialize the SQLite database using schema.sql
 
 def init_db():
     with sqlite3.connect(DB_PATH) as conn:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
 
 init_db()
+# --- Helpers ---
 
 def store_post_content(user_id, content):
     sanitized_content = bleach.clean(content, tags=[], attributes={}, protocols=[], strip=True)
@@ -55,6 +58,7 @@ def message_id_generator(size=12, chars=string.digits):
 def remove_html_tags(text):
     soup = BeautifulSoup(text, 'html.parser')
     return soup.get_text()
+# --- Email Configuration & Helpers ---
 
 SMTP_HOST = os.environ.get("SMTP_HOST", "smtp.ethereal.email")
 SMTP_PORT = int(os.environ.get("SMTP_PORT", "587"))
@@ -62,6 +66,7 @@ SMTP_USER = os.environ.get("SMTP_USER", nr_user)
 SMTP_PASS = os.environ.get("SMTP_PASS", nr_pass)
 APP_BASE_URL = os.environ.get("APP_BASE_URL")  # e.g. https://yourdomain.com
 
+# Return the configured base URL or fall back to the request root URL
 
 def get_base_url():
     if APP_BASE_URL:
@@ -89,7 +94,7 @@ def email_alert(subject, body, to, text_body=None):
 
 import html as html_lib
 
-
+# Build a styled HTML email body with an optional action button
 def render_email_html(title, message, button_text=None, button_url=None, footer=None):
     safe_title = html_lib.escape(title)
     safe_message = html_lib.escape(message).replace("\n", "<br>")
@@ -155,7 +160,7 @@ def render_email_html(title, message, button_text=None, button_url=None, footer=
 </body>
 </html>"""
 
-
+# Send an account verification email containing a token link
 def send_verification_email(to_email, email_token):
     verify_url = f"{get_base_url()}/verifyemail?token={email_token}"
     text = f"Welcome to Caster!\n\nVerify your email by opening this link:\n{verify_url}"
@@ -172,7 +177,7 @@ def send_verification_email(to_email, email_token):
         to_email,
         text_body=text,
     )
-
+# Convert @mentions to profile links and notify mentioned users
 def convert_mentions_to_links(text, postid, sender_username):
     conn = sqlite3.connect("data.db")
     c = conn.cursor()
@@ -232,7 +237,7 @@ VIDEO_ALLOWED_EXTENSIONS = {'mp4', 'mov', 'avi', 'mkv'}
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 app.config['VIDEO_FOLDER'] = VIDEO_FOLDER
 
-
+# Check whether a video filename has an allowed extension
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in VIDEO_ALLOWED_EXTENSIONS
 
@@ -241,7 +246,7 @@ def allowed_file(filename):
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 os.makedirs(VIDEO_FOLDER, exist_ok=True)
 
-
+# --- Video Processing Helpers ---
 def convert_to_high_quality(input_path, output_path):
     def task():
         with VideoFileClip(input_path) as video:
@@ -271,7 +276,7 @@ def convert_to_very_low_quality(input_path, output_path):
             video.write_videofile(output_path, codec='libx264', bitrate='30k', audio_bitrate="1k")
     threading.Thread(target=task).start()
 
-
+# --- Page Routes ---
 @app.route('/')
 def home():
     return render_template('caster.html')
@@ -494,7 +499,7 @@ def logout():
     resp = make_response(redirect(url_for("login")))
     resp.set_cookie('token', '', expires=0)
     return resp
-
+# --- API Routes ---
 @app.route("/api/deleteaccount")
 def delete_account():
     token = request.cookies.get("token")
@@ -1142,7 +1147,7 @@ def updatebio():
     else:
         return jsonify({"error": "Unauthorized, invalid token"}), 401
 
-
+# --- Auth & Email Verification ---
 @app.route('/api/validatesignup', methods=['POST', 'GET'])
 async def validatesignup():
     username = request.form['username'].lower()
@@ -1211,7 +1216,7 @@ async def validatesignup():
     elif not password == confirm_password:
         return redirect(url_for('signup', message="Passwords do not match"))
 
-
+# Authenticate user credentials and issue a session token cookie
 @app.route('/api/validatelogin', methods=['POST', 'GET'])
 async def validatelogin():
     username = request.form['username'].lower()
@@ -1245,7 +1250,7 @@ async def validatelogin():
     conn.close()
     return resp
 
-
+# Verify a user's email address using the token from the query string
 @app.route('/verifyemail')
 def verifyemail():
     try:
@@ -1272,7 +1277,7 @@ def verifyemail():
             conn.close()
             return redirect(url_for('login', message="Your email has been verified. You can now log in."))
 
-
+# --- Media / Video Routes ---
 @app.route("/iframe/videoplayer")
 def videoplayer():
     v_id = request.args.get("vid")
