@@ -183,6 +183,12 @@ h1 {
     cursor: pointer;
 }
 
+.poster-container {
+    display: flex;
+    align-items: flex-start;
+    padding: 18px 20px;
+}
+
 .post-container:hover {
     background-color: var(--surface);
 }
@@ -328,6 +334,8 @@ h1 {
     background-color: var(--bg);
     transition: border-color 0.2s ease, box-shadow 0.2s ease;
     cursor: text;
+    margin-left: 10px;
+    margin-right: 10px;
 }
 
 .post-input:focus {
